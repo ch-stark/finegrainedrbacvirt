@@ -181,42 +181,14 @@ The proposed console role still provides shared visibility. Managed-cluster disc
 
 When replacing an existing broad grant, remove that grant from the affected workload users and groups. Adding the restricted binding alone leaves the broader permissions in place. Use a new binding name or delete and recreate the original binding, because Kubernetes makes `roleRef` immutable. Update any policy or GitOps source that would otherwise recreate the old grant. Preserve grants intentionally used by platform administrators.
 
-## Roll out definitions before granting access
+## Lessons learnt
 
-Distributing a role does not grant access by itself. Use that separation to check the configuration before assigning it to users.
+RHACM provides namespace-level RBAC for virtual machines across selected clusters. Teams can receive the permissions they need for their own workloads without receiving administrative access to the entire cluster.
 
-First, deliver the workload role definitions to the intended managed clusters and make the required roles available on the hub. Deliver the restricted console role only to the hub. Confirm that workload namespaces exist and that cluster selection includes exactly the intended targets.
+Default virtualization roles provide a starting point. Custom roles let you tailor access to responsibilities such as VM maintenance, lifecycle operations, and read-only support.
 
-Then create the assignments and hub console bindings. Inspect MRA status and the resulting RoleBindings: subjects, role references, and namespaces should match the access decision.
+The hub needs protection too, especially when it also hosts VMs. The custom console role shown above is an example of how to reduce hub access further. It is a customer-managed option that needs validation against your installed versions.
 
-Governance policies and GitOps can keep these resources consistent across clusters, but the access decision still needs review. A successful GitOps sync only confirms that its own reconciliation completed; inspect downstream policy compliance and the resources on the target clusters as well.
+We recommend managing RBAC through GitOps, governance policies, and PolicyGenerator. Keep role definitions and access assignments in Git, review changes, and use policies to distribute them consistently. Verify both granted access and revocation on the target clusters.
 
-## Verify what users can actually do
-
-Test with actual users from each group and disposable VMs. An administrator's own session cannot demonstrate the access of a workload operator, and a hidden console button does not prove that the API rejects an operation.
-
-For the three tiers described above, the expected results are:
-
-| Check | Maintainer | Lifecycle operator | Viewer |
-| --- | --- | --- | --- |
-| Read VMs in the assigned namespace | Allowed | Allowed | Allowed |
-| Start, stop, and restart existing VMs | Allowed | Allowed | Denied |
-| Create or modify VM objects | Allowed | Denied | Denied |
-| Delete VMs or use console/VNC endpoints | Denied | Denied | Denied |
-| Read another team's VMs | Denied | Denied | Denied |
-
-These expectations assume no additional grants. Exercise the permitted operations as well as the denied ones. Storage, networking, and admission controls can still reject an action that RBAC allows.
-
-Check the fleet console separately. Search for a known VM belonging to another team, try inventory filters, and open a saved direct details link. Repeat in both directions between teams. Confirm that unauthorized VM data remains inaccessible, and record any visible cluster names, namespace names, or counts.
-
-On the hub, test access to a known VM in an unassigned namespace and inspect hub-wide read access to Pods, ConfigMaps, Secrets, namespaces, Users, and Groups. Review the shared catalog and discovery information retained by the custom console role. Namespace-scoped workload bindings are one part of a tenant boundary; console visibility, storage, networking, and admission controls also matter.
-
-## Keep access correct as the fleet changes
-
-Access changes when users join groups, teams gain namespaces, clusters match new selectors, or role definitions expand. Apply the same review to those changes as to the initial grant.
-
-Revocation also needs verification. If a governance policy retains objects when removed, deleting a file or disabling the policy can leave access in place. With `pruneObjectBehavior: None`, use an explicit removal process, such as a temporary `mustnothave` policy for the resources being retired, and confirm cleanup before removing that policy. Check the resulting hub and managed-cluster bindings, then repeat the denied operation as the affected user.
-
-Start with one team and one managed cluster. Confirm that the team's daily operations work, other teams' VMs remain inaccessible, and revocation removes the intended access. Repeat the hub and console checks after upgrades, particularly when using a custom console role.
-
-For a worked configuration, see the [companion example](https://github.com/ch-stark/finegrainedrbacvirt/tree/acm5-rbac-reference-v3/vm-rbac-example). Its baseline fleet-console grant uses `acm-vm-fleet:view`; adapt that grant to the restricted hub role described here when required.
+For a worked configuration, see the [companion example](https://github.com/ch-stark/finegrainedrbacvirt/tree/acm5-rbac-reference-v3/vm-rbac-example). Its baseline console grant uses `acm-vm-fleet:view`; adapt it to the restricted hub role described here when required.
