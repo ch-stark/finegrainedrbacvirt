@@ -1,94 +1,50 @@
-# Give each team the VM access it needs with ACM 5.0
+# Fine-grained RBAC for OpenShift Virtualization with RHACM
 
-A **VM maintainer** needs to change a machine's configuration. A **lifecycle operator** needs to restart it. A **viewer** needs to inspect its state. Assigning the same broad virtualization role to all three gives people permissions their work does not require.
+Running virtual machines across several OpenShift clusters changes how teams manage access. A virtualization administrator might need to maintain VMs for one application, an operations team might only need to restart them, and a support team might need read-only access. Giving all three groups the same broad role is convenient, but it grants permissions their work does not require.
 
-Across clusters, those decisions become harder to keep consistent: who can do what, in which namespace, and on which clusters? Red Hat Advanced Cluster Management for Kubernetes (ACM) can distribute role definitions and create access assignments from a reviewed Git source.
+The fleet virtualization console in **Red Hat Advanced Cluster Management for Kubernetes (RHACM)** brings VM management across clusters into a central view. Fine-grained role-based access control (RBAC) lets platform engineers define which users can work with which VMs, in which namespaces, and on which clusters.
 
-This **ACM 5.0 reference design** shows platform engineers how to separate VM maintenance, lifecycle operations, and read-only access. Use the [companion implementation](https://github.com/ch-stark/finegrainedrbacvirt/blob/acm5-rbac-reference-v3/vm-rbac-example/README.md) to adapt the manifests and validate the design in your environment.
+This article uses RHACM 5.0 to show how those decisions fit together: define roles around daily responsibilities, assign them to specific namespaces across selected clusters, and review the hub permissions that provide access to the fleet console. Governance policies can distribute the role definitions, while access assignments determine who receives them.
 
-## The design at a glance
+## Start with the work each team performs
 
-- **Define roles once.** Distribute the same definitions to selected clusters to reduce configuration drift.
-- **Grant access explicitly.** Bind each group to a named workload namespace and a reviewed set of clusters.
-- **Roll out in stages.** Check roles and namespaces before granting access, then verify permissions and revocation.
+A useful access model begins with tasks. Consider three responsibilities:
 
-> Review what a role permits separately from who receives it.
-
-Follow the [access tiers](#choose-three-access-tiers), [architecture](#separate-role-delivery-from-access-assignment), [rollout](#roll-out-in-four-steps), and [verification checklist](#verify-capabilities-and-boundaries).
-
-## Choose three access tiers
-
-Start with the operator-provided `kubevirt.io:view` role and add only the operations each team needs. The built-in `kubevirt.io:edit` role is broader: it includes VM deletion and console/VNC access, which these tiers deliberately omit. Inspect the installed built-in roles when assessing the effective permissions. [Virtualization role definitions](https://github.com/kubevirt/kubevirt/blob/main/pkg/virt-operator/resource/generate/rbac/cluster.go)
-
-| Access tier | Example group | Managed-cluster namespace | Additional role | Intended operations |
-| --- | --- | --- | --- | --- |
-| Maintainer | `tenant-a-operators` | `tenant-a-namespace` | `custom-vm-maintainer` | Create, update and patch VM objects; start, stop and restart |
-| Lifecycle operator | `tenant-b-operators` | `tenant-b-namespace` | `custom-vm-lifecycle` | Start, stop and restart existing VMs |
-| Viewer | `tenant-c-viewers` | `tenant-c-namespace` | None | Read virtualization resources |
-
-Every group also receives `kubevirt.io:view` in its assigned namespace. The file names use “tenant” to identify three example teams. The **tier** describes their permissions; network, storage, resource quotas, and admission controls are separate parts of a tenant boundary.
-
-Kubernetes RBAC is additive. Other user or group bindings can expand these permissions, and the absence of `delete` does not make VM modification harmless. Workload creation and editing can provide indirect access to namespace data. [Kubernetes RBAC considerations](https://kubernetes.io/docs/reference/access-authn-authz/rbac/)
-
-Treat maintainers as trusted workload authors. Subject to the installed virtualization and admission configuration, VM specifications can reference namespace PVCs, Secrets and ConfigMaps, supply cloud-init content, and request devices. Review permitted references and device use before granting this tier. Where supported, admission rules such as a [ValidatingAdmissionPolicy](https://kubernetes.io/docs/reference/access-authn-authz/validating-admission-policy/) can constrain selected VM fields; this example does not install those guardrails.
-
-VM object creation also does not supply every permission needed by a provisioning wizard, disk import, or network attachment workflow. Begin with pre-provisioned resources and test the exact workflow you intend to offer.
-
-## Separate role delivery from access assignment
-
-Governance policies deliver role definitions. `MulticlusterRoleAssignment` (MRA) resources grant access. Keeping these separate lets you review a permission change independently from a change to which groups receive access or which clusters are selected:
-
-```mermaid
-flowchart TD
-    Git[Reviewed Git source] --> Argo[Argo CD with PolicyGenerator]
-    Argo --> Governance[Governance policies on the hub]
-    Governance --> Roles[Role definitions on hub and selected managed clusters]
-    Governance --> MRA[Hub MulticlusterRoleAssignment resources]
-    MRA --> Bindings[RoleBindings in explicit workload namespaces]
-    Roles --> API[Managed cluster API authorizes VM requests]
-    Bindings --> API
-```
-
-There are three distinct parts to the access model:
-
-| Part | Purpose | Scope |
+| Access tier | Required access | Outside this tier |
 | --- | --- | --- |
-| Hub role definition | Make the role available for discovery | Hub |
-| Workload RoleBinding | Grant the group's VM permissions | Explicit managed-cluster namespace |
-| Hub fleet-console grant | Provide access through `acm-vm-fleet:view` | Separate hub ClusterRoleBinding |
+| VM maintainer | Read, create, and modify VMs; start, stop, and restart them | VM deletion and console/VNC access |
+| Lifecycle operator | Read VMs; start, stop, and restart existing VMs | VM creation, configuration changes, deletion, and console/VNC access |
+| Viewer | Read virtualization resources | Changes to VMs and access to their consoles |
 
-A role definition alone grants no access. Inspect the complete installed fleet role before granting it, including any namespace or ConfigMap read permissions. A ClusterRoleBinding can grant access across the hub; workload namespace bindings do not constrain that separate grant. **Review hub data access as well as VM access.** See the [ACM 5.0 role descriptions](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/5.0/html/secure_clusters/securing-cluster-intro#fine-grain-roles-descriptions).
+These are example tiers, rather than a complete list of virtualization personas. A team responsible for guest troubleshooting might need console access. A team responsible for provisioning disks might need additional storage permissions. Grant those capabilities when the workflow requires them and review their scope separately.
 
-The hub is excluded from workload placement. Even though the prerequisites include OpenShift Virtualization on the hub, these assignments give the example teams no access to hub-hosted VMs.
+The operator-provided `kubevirt.io:view` role supplies the read baseline. Custom roles can add the specific operations required by maintainers and lifecycle operators. Starting with the broader `kubevirt.io:edit` role would also include capabilities such as VM deletion and console access. Inspect the installed roles when deciding which baseline to use. [Virtualization role definitions](https://github.com/kubevirt/kubevirt/blob/main/pkg/virt-operator/resource/generate/rbac/cluster.go)
 
-The repository also contains a separate [full-admin example](https://github.com/ch-stark/finegrainedrbacvirt/blob/acm5-rbac-reference-v3/examplefulladmin/README.md). Its wildcard role and cluster-wide assignment grant cluster-admin-equivalent access. Use the namespace-scoped companion files for the tiers described here.
+Kubernetes RBAC is additive: a narrower role does not cancel permissions granted elsewhere. Check all of a user's group memberships and bindings when assessing effective access. [Kubernetes RBAC](https://kubernetes.io/docs/reference/access-authn-authz/rbac/)
 
-## Prepare the hub and selected clusters
+VM maintenance also requires trust. A user who can change a VM specification might be able to reference namespace PVCs, Secrets, or ConfigMaps, supply cloud-init content, or request devices, depending on the installed configuration. Review storage, networking, and admission controls alongside RBAC. Removing the `delete` verb alone does not make VM modification harmless.
 
-Use a supported product combination from the [ACM 5.0 support matrix](https://access.redhat.com/articles/7149098). Before proceeding, confirm:
+## Separate role definitions from access assignments
 
-- Governance and fine-grained virtualization RBAC are configured on the ACM 5.0 hub.
-- The self-managed hub retains the name `local-cluster`, which this example's placements select explicitly.
-- Supported OpenShift Virtualization installations and required built-in roles exist on the hub and intended managed clusters.
-- Users, groups, and memberships match across hub and managed clusters.
-- The `default` managed cluster set contains the hub and intended targets; otherwise adapt the set and binding together.
-- Red Hat OpenShift GitOps is installed on the hub, and the setup administrator can configure it and impersonate test identities.
+A role answers what someone may do. An assignment answers who may do it and where.
 
-The ACM 5.0 setup procedure enables the component named `fine-grained-rbac`. Its entry in the existing `MultiClusterHub` component list is:
+RHACM governance policies can distribute consistent role definitions to selected clusters. A `MulticlusterRoleAssignment` (MRA) then associates a user or group with those roles, target namespaces, and a cluster selection. This separation lets a platform team review a change to permissions independently from a change to the teams or clusters receiving them.
 
-```yaml
-spec:
-  overrides:
-    components:
-      - name: fine-grained-rbac
-        enabled: true
-```
+There are three parts to consider:
 
-Merge this fragment into the existing `MultiClusterHub` component list. Preserve unrelated entries and avoid duplicates. The [ACM 5.0 setup procedure](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/5.0/html/secure_clusters/securing-cluster-intro#fine-grain-enable) documents the component and identity prerequisites.
+| Part | Purpose |
+| --- | --- |
+| Role definitions | Describe the permitted API operations; make custom roles available on the hub and relevant managed clusters |
+| Workload assignments | Grant those permissions in named namespaces on selected managed clusters |
+| Hub console permissions | Provide access to the fleet virtualization console and its discovery APIs |
 
-## Define each role once
+The last part needs particular attention. Namespace-scoped assignments on managed clusters do not constrain a separate ClusterRoleBinding on the hub. A complete review must cover both the workload permissions and the hub grant.
 
-The [lifecycle role](https://github.com/ch-stark/finegrainedrbacvirt/blob/acm5-rbac-reference-v3/vm-rbac-example/roles/custom-vm-lifecycle.yaml) contains only the additional operations:
+Before configuring access, use a supported combination of RHACM and OpenShift Virtualization, install the required virtualization components, and ensure that users, groups, and memberships match across the hub and managed clusters. The [RHACM 5.0 setup procedure](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/5.0/html/secure_clusters/securing-cluster-intro#fine-grain-enable) describes these prerequisites and the `fine-grained-rbac` component.
+
+## Give lifecycle operators only the operations they need
+
+For a team that restarts existing VMs, the additional role can be small:
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -100,62 +56,31 @@ metadata:
     clusterview.open-cluster-management.io/discoverable: 'true'
     rbac.open-cluster-management.io/custom-role: 'true'
 rules:
-- apiGroups:
-  - subresources.kubevirt.io
+- apiGroups: ["subresources.kubevirt.io"]
   resources:
   - virtualmachines/start
   - virtualmachines/stop
   - virtualmachines/restart
-  verbs:
-  - update
-```
-
-The [maintainer role](https://github.com/ch-stark/finegrainedrbacvirt/blob/acm5-rbac-reference-v3/vm-rbac-example/roles/custom-vm-maintainer.yaml) adds `create`, `update`, and `patch` on `kubevirt.io` virtual machines. Read permissions come from the baseline view role. Its complete rule list is:
-
-```yaml
-rules:
-- apiGroups: ["kubevirt.io"]
-  resources: ["virtualmachines"]
-  verbs: ["create", "update", "patch"]
-- apiGroups: ["subresources.kubevirt.io"]
-  resources: ["virtualmachines/start", "virtualmachines/stop", "virtualmachines/restart"]
   verbs: ["update"]
 ```
 
-The labels follow the [documented custom-role workflow](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/5.0/html/secure_clusters/securing-cluster-intro#fine-grain-mca-custom); labels alone do not distribute the roles. Here, `vm-rbac-hub-roles` and `vm-rbac-spoke-baseline` read the same `roles/` directory for their respective destinations. Use this explicit delivery path without adding a second discovery-based policy for the same objects.
+This role adds lifecycle operations. Read access comes from a separate assignment of `kubevirt.io:view` in the same workload namespace. The labels follow the [RHACM custom-role workflow](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/5.0/html/secure_clusters/securing-cluster-intro#fine-grain-mca-custom); distributing the role remains a separate step.
 
-The [generator configuration](https://github.com/ch-stark/finegrainedrbacvirt/blob/acm5-rbac-reference-v3/vm-rbac-example/policy-generator.yaml) separates role delivery from access grants. This excerpt shows its structure, with only Team A's grant files displayed:
+A maintainer role can add these VM permissions alongside the lifecycle rules:
 
 ```yaml
-policies:
-- name: vm-rbac-hub-roles
-  placement: {placementName: vm-rbac-hub}
-  manifests: [{path: roles}]
-- name: vm-rbac-spoke-baseline
-  placement: {placementName: vm-rbac-spokes}
-  manifests:
-  - {path: roles}
-  - {path: namespaces, complianceType: musthave}
-- name: vm-rbac-hub-assignments
-  disabled: true
-  placement: {placementName: vm-rbac-hub}
-  manifests:
-  - {path: assignments/tenant-a.yaml}
-  - {path: fleet-access/tenant-a.yaml}
+- apiGroups: ["kubevirt.io"]
+  resources: ["virtualmachines"]
+  verbs: ["create", "update", "patch"]
 ```
 
-The full file includes the grant files for Teams B and C and supplies these defaults:
+The distinction is easy to review: one team can change VM configuration, while the other can operate an existing VM. Neither custom rule set grants deletion or console/VNC access. Other roles assigned to the same users can still expand those permissions.
 
-- `mustonlyhave` treats extra rules in these role definitions as drift and remediates them. Additional metadata is permitted; namespace objects use `musthave`.
-- Hub and spoke policies have separate placements. The PolicySet groups policies without introducing another placement binding.
-- The assignment policy starts disabled, allowing role and namespace checks before access is granted.
-- `pruneObjectBehavior: None` retains objects when policies are removed. Revocation therefore requires an explicit transition.
+Permission to create a VM object does not necessarily cover every action in a provisioning wizard. Disk import, network attachment, and storage provisioning can require additional permissions. Test the workflow you intend to offer, starting with pre-provisioned resources where appropriate.
 
-## Make namespace scope visible in the assignment
+## Make the namespace boundary explicit
 
-MRAs live in the hub's `policies` management namespace in this example. That namespace is not the workload-access boundary: `targetNamespaces` identifies the workload namespaces, and referenced placements select the clusters. See the [ACM 5.0 MRA examples](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/5.0/html/secure_clusters/securing-cluster-intro#fine-grain-mca-examples).
-
-The [lifecycle assignment](https://github.com/ch-stark/finegrainedrbacvirt/blob/acm5-rbac-reference-v3/vm-rbac-example/assignments/tenant-b.yaml) grants the baseline and additional role separately:
+The following MRA assigns the read baseline and lifecycle role to `tenant-b-operators` in `tenant-b-namespace`. The Placement named `vm-rbac-spokes` selects the managed clusters where that access applies.
 
 ```yaml
 apiVersion: rbac.open-cluster-management.io/v1beta1
@@ -168,7 +93,7 @@ spec:
     kind: Group
     name: tenant-b-operators
   roleAssignments:
-  - name: tenant-b-role-1
+  - name: tenant-b-view
     clusterRole: kubevirt.io:view
     targetNamespaces:
     - tenant-b-namespace
@@ -177,7 +102,7 @@ spec:
       placements:
       - name: vm-rbac-spokes
         namespace: policies
-  - name: tenant-b-role-2
+  - name: tenant-b-lifecycle
     clusterRole: custom-vm-lifecycle
     targetNamespaces:
     - tenant-b-namespace
@@ -188,99 +113,110 @@ spec:
         namespace: policies
 ```
 
-**Keep `targetNamespaces` populated.** An omitted or empty value creates a cluster-wide binding instead of namespace-scoped RoleBindings. [ACM binding scope](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/5.0/html/secure_clusters/securing-cluster-intro#fine-grain-mca-binding)
+The MRA's own namespace, `policies`, is a management location on the hub. It is not the workload-access boundary. That boundary is expressed by `targetNamespaces` and the selected clusters.
 
-The companion baseline creates the example namespaces. A tenant group receives no namespace-creation privilege, and these workload RoleBindings do not grant cluster-scoped namespace discovery.
+**Keep `targetNamespaces` populated.** An omitted or empty value creates a cluster-wide binding instead of namespace-scoped RoleBindings. This changes the scope of the grant substantially. [RHACM binding scope](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/5.0/html/secure_clusters/securing-cluster-intro#fine-grain-mca-binding)
 
-## Roll out in four steps
+Create workload namespaces through the platform's normal provisioning process. Granting access to a namespace does not require granting the team permission to create namespaces or discover all namespaces on the cluster.
 
-The companion manifests and runbook are pinned to `acm5-rbac-reference-v3`. Start from that snapshot, then create your own branch for reviewed configuration changes:
+Cluster selection deserves the same review as the role itself. Changing a Placement or a label used by its selectors can extend access to another cluster without changing the MRA. Limit who can make those changes and inspect the resulting placement decisions before granting access.
 
-```bash
-git clone --branch acm5-rbac-reference-v3 --single-branch \
-  https://github.com/ch-stark/finegrainedrbacvirt.git
-cd finegrainedrbacvirt/vm-rbac-example
-git switch -c vm-rbac-deployment
+## Harden the hub
+
+A shared hub can run both RHACM management services and application workloads. In that topology, a broad hub role can expose resources outside a VM administrator's assigned projects, even when managed-cluster assignments are scoped correctly.
+
+The [RHACM 5.0 role descriptions](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/5.0/html/secure_clusters/securing-cluster-intro#fine-grain-roles-descriptions) identify `acm-vm-fleet:view` as the prerequisite role for fleet-console visibility. The [restricted-role RFE](https://docs.google.com/document/d/14NDMlTVUggwFQWOqzxRJIb2Fu320Az8qiGSxEyWyT5A/edit?tab=t.0#heading=h.9pu2p4hc0alp) describes deployments where this grant also provides broader reads of hub resources, including namespaces, Pods, ConfigMaps, identities, and local VM resources. Inspect the installed role and the user's effective permissions before assigning it to workload teams.
+
+The RFE requests a built-in role for VM administrators with a narrower scope. **The proposed permissions can already be configured as a custom ClusterRole.** This is a customer-managed configuration to validate against the installed versions; the role below is not a shipped RHACM role.
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: acm-vm-fleet:view-vm-administrators
+rules:
+- apiGroups: ["clusterview.open-cluster-management.io"]
+  resources: ["managedclusters"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["cluster.open-cluster-management.io"]
+  resources: ["managedclusters"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["clusterview.open-cluster-management.io"]
+  resources: ["userpermissions"]
+  verbs: ["list"]
+- apiGroups: ["instancetype.kubevirt.io"]
+  resources: ["virtualmachineclusterinstancetypes"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["template.openshift.io"]
+  resources: ["templates", "processedtemplates"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["cdi.kubevirt.io"]
+  resources: ["datasources"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["hco.kubevirt.io"]
+  resources: ["hyperconvergeds"]
+  verbs: ["get", "list", "watch"]
 ```
 
-Use your own branch or fork for configuration changes. Replace `HUB` and `SPOKE` below with kubeconfig context names.
+This role contains no direct permissions for VMs, Pods, ConfigMaps, Secrets, namespaces, Users, or Groups. Keep the product-managed roles intact and grant the custom role to the workload groups that need the restricted console access. For example:
 
-### 1. Select clusters deliberately
-
-Apply the [bootstrap manifest](https://github.com/ch-stark/finegrainedrbacvirt/blob/acm5-rbac-reference-v3/vm-rbac-example/bootstrap.yaml) and opt in a managed cluster:
-
-```bash
-oc --context HUB apply -f bootstrap.yaml
-oc --context HUB label managedcluster managed-cluster-01 \
-  example.com/vm-rbac=enabled
-oc --context HUB get placementdecision -n policies -o yaml
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tenant-b-fleet-view-restricted
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: acm-vm-fleet:view-vm-administrators
+subjects:
+- kind: Group
+  apiGroup: rbac.authorization.k8s.io
+  name: tenant-b-operators
 ```
 
-Confirm that `vm-rbac-hub` selects only `local-cluster` and `vm-rbac-spokes` selects exactly the intended managed clusters. `example.com/vm-rbac` is a valid illustrative label; substitute your organization-owned prefix consistently in the label and selector if appropriate. Restrict who can edit placements and selection labels because those changes affect access.
+VM permissions still come from the workload assignments. If teams should have no access to hub-hosted VMs, keep the self-managed hub, usually `local-cluster`, outside their workload placement and check for other hub grants.
 
-### 2. Configure PolicyGenerator in Argo CD
+The proposed console role still provides shared visibility. Managed-cluster discovery remains, and a ClusterRoleBinding grants its permissions for namespaced resources across the hub. That includes templates, processed templates, data sources, and HyperConverged resources. Review their contents and the cluster metadata exposed by discovery. If this exceeds the permitted scope, refine the permissions and namespace bindings, then repeat console testing. [Kubernetes binding scope](https://kubernetes.io/docs/reference/access-authn-authz/rbac/#rolebinding-and-clusterrolebinding)
 
-The [ACM 5.0 GitOps integration](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/5.0/html-single/gitops) patches the operator-managed ArgoCD resource. Its repository-server init container installs the generator, its shared volume supplies the plugin, and `kustomizeBuildOptions` permits it to run.
+When replacing an existing broad grant, remove that grant from the affected workload users and groups. Adding the restricted binding alone leaves the broader permissions in place. Use a new binding name or delete and recreate the original binding, because Kubernetes makes `roleRef` immutable. Update any policy or GitOps source that would otherwise recreate the old grant. Preserve grants intentionally used by platform administrators.
 
-Follow the [direct configuration procedure](https://github.com/ch-stark/finegrainedrbacvirt/blob/acm5-rbac-reference-v3/vm-rbac-example/README.md#configure-policygenerator-in-argo-cd). It contains the full patch and controller RBAC. Merge existing repository settings into the patch before applying it, because JSON merge patches replace arrays.
+## Roll out definitions before granting access
 
-This example deliberately grants the application controller a Role in `policies`, rather than the broader ClusterRoleBinding shown in the documentation. It manages only policy resources there; the administrator creates placements separately. The [governance-policy alternative](https://github.com/ch-stark/finegrainedrbacvirt/blob/acm5-rbac-reference-v3/vm-rbac-example/README.md#configure-the-integration-with-a-governance-policy) and the linked community policy are available in the companion guide.
+Distributing a role does not grant access by itself. Use that separation to check the configuration before assigning it to users.
 
-### 3. Review and sync the baseline
+First, deliver the workload role definitions to the intended managed clusters and make the required roles available on the hub. Deliver the restricted console role only to the hub. Confirm that workload namespaces exist and that cluster selection includes exactly the intended targets.
 
-Configure the [Application](https://github.com/ch-stark/finegrainedrbacvirt/blob/acm5-rbac-reference-v3/vm-rbac-example/application.yaml) and [AppProject](https://github.com/ch-stark/finegrainedrbacvirt/blob/acm5-rbac-reference-v3/vm-rbac-example/appproject.yaml) for your repository. Set `targetRevision` to a reviewed commit SHA. The Application points at `vm-rbac-example`, so Argo CD runs the source Kustomization and PolicyGenerator.
+Then create the assignments and hub console bindings. Inspect MRA status and the resulting RoleBindings: subjects, role references, and namespaces should match the access decision.
 
-Create the project and Application, then manually sync with `vm-rbac-hub-assignments` still disabled. Check the per-cluster policy status and inspect every intended managed cluster for both custom roles, `kubevirt.io:view`, and the three namespaces. **A successful Argo CD sync does not establish downstream compliance.**
+Governance policies and GitOps can keep these resources consistent across clusters, but the access decision still needs review. A successful GitOps sync only confirms that its own reconciliation completed; inspect downstream policy compliance and the resources on the target clusters as well.
 
-### 4. Grant access after the baseline is ready
+## Verify what users can actually do
 
-Change the assignment policy to `disabled: false`, review and commit the change, update the Application revision, and manually sync again. Check MRA status and inspect the resulting RoleBinding subjects, role references, and namespaces. The [complete rollout commands](https://github.com/ch-stark/finegrainedrbacvirt/blob/acm5-rbac-reference-v3/vm-rbac-example/README.md#deploy-the-source-through-argo-cd) remain with the manifests.
+Test with actual users from each group and disposable VMs. An administrator's own session cannot demonstrate the access of a workload operator, and a hidden console button does not prove that the API rejects an operation.
 
-## Verify capabilities and boundaries
+For the three tiers described above, the expected results are:
 
-Run the [authorization script](https://github.com/ch-stark/finegrainedrbacvirt/blob/acm5-rbac-reference-v3/vm-rbac-example/verify-access.py) against each selected managed cluster:
-
-```bash
-python3 verify-access.py SPOKE
-```
-
-It sends explicit SelfSubjectAccessReview attributes for all three tiers, including cross-namespace denials, avoiding ambiguous client discovery of lifecycle subresources. It does not perform VM operations or test the console. Test with actual users as well: an administrator's own access and a synthetic identity's limited group list are not substitutes for real group membership.
-
-The table shows **expected authorization results** for these bindings, assuming no additional grants. Record observed results separately.
-
-| Acceptance check | Maintainer | Lifecycle operator | Viewer |
+| Check | Maintainer | Lifecycle operator | Viewer |
 | --- | --- | --- | --- |
 | Read VMs in the assigned namespace | Allowed | Allowed | Allowed |
-| Start, stop and restart existing VMs | Allowed | Allowed | Denied |
-| Create or modify VM objects with approved resources | Allowed | Denied | Denied |
+| Start, stop, and restart existing VMs | Allowed | Allowed | Denied |
+| Create or modify VM objects | Allowed | Denied | Denied |
 | Delete VMs or use console/VNC endpoints | Denied | Denied | Denied |
-| Read another team's VMs through its managed-cluster API | Denied | Denied | Denied |
+| Read another team's VMs | Denied | Denied | Denied |
 
-For every tier, hub inventory, search, and direct details links must not expose unauthorized VM data. Exercise real operations on disposable workloads and check responses, not only whether buttons appear. Storage, admission, and networking can still reject an operation that RBAC permits.
+These expectations assume no additional grants. Exercise the permitted operations as well as the denied ones. Storage, networking, and admission controls can still reject an action that RBAC allows.
 
-Check console visibility with actual users:
+Check the fleet console separately. Search for a known VM belonging to another team, try inventory filters, and open a saved direct details link. Repeat in both directions between teams. Confirm that unauthorized VM data remains inaccessible, and record any visible cluster names, namespace names, or counts.
 
-1. Sign in as the lifecycle operator and confirm access to the assigned team's VMs.
-2. Search for a known maintainer-team VM by name and namespace; try inventory filters and a saved direct details link. Confirm that unauthorized VM data remains inaccessible.
-3. Repeat across all three teams, including both directions between teams.
-4. Record visible cluster names, namespace names, and counts. Inspect hub namespace and ConfigMap read access separately. Compare the results with your organization's approved data-access requirements.
+On the hub, test access to a known VM in an unassigned namespace and inspect hub-wide read access to Pods, ConfigMaps, Secrets, namespaces, Users, and Groups. Review the shared catalog and discovery information retained by the custom console role. Namespace-scoped workload bindings are one part of a tenant boundary; console visibility, storage, networking, and admission controls also matter.
 
-Namespace-scoped workload bindings do not establish a complete tenant boundary. If the shared console or hub grant exceeds your permitted data-access scope, resolve that access before accepting the design.
+## Keep access correct as the fleet changes
 
-Use the [validation record](https://github.com/ch-stark/finegrainedrbacvirt/blob/acm5-rbac-reference-v3/vm-rbac-example/validation-results.md) to capture product versions, the source commit, MRA status, resulting RoleBindings, console/search observations, and revocation results.
+Access changes when users join groups, teams gain namespaces, clusters match new selectors, or role definitions expand. Apply the same review to those changes as to the initial grant.
 
-## Keep the boundary after rollout
+Revocation also needs verification. If a governance policy retains objects when removed, deleting a file or disabling the policy can leave access in place. With `pruneObjectBehavior: None`, use an explicit removal process, such as a temporary `mustnothave` policy for the resources being retired, and confirm cleanup before removing that policy. Check the resulting hub and managed-cluster bindings, then repeat the denied operation as the affected user.
 
-Grant changes, onboarding, revocation, and placement changes all need the same review discipline. With object retention configured, deleting a Git file or disabling a policy is insufficient proof that access disappeared.
+Start with one team and one managed cluster. Confirm that the team's daily operations work, other teams' VMs remain inaccessible, and revocation removes the intended access. Repeat the hub and console checks after upgrades, particularly when using a custom console role.
 
-The [revocation procedure](https://github.com/ch-stark/finegrainedrbacvirt/blob/acm5-rbac-reference-v3/vm-rbac-example/README.md#onboard-and-revoke-access) uses a temporary `mustnothave` transition, then checks hub and managed-cluster cleanup before files are removed. The companion guide also contains [troubleshooting](https://github.com/ch-stark/finegrainedrbacvirt/blob/acm5-rbac-reference-v3/vm-rbac-example/README.md#troubleshoot-the-layer-that-failed).
-
-## Try the design on one managed cluster
-
-[Follow the companion rollout guide](https://github.com/ch-stark/finegrainedrbacvirt/blob/acm5-rbac-reference-v3/vm-rbac-example/README.md#deploy-the-source-through-argo-cd) with disposable VMs on one selected managed cluster. Before extending access to another team, record these results:
-
-- The intended operations succeed and cross-team requests are denied.
-- Actual users see only authorized VM data, and the separate hub grant meets your data-access requirements.
-- Revocation removes the intended grants on the hub and managed cluster.
-
-You then have a reviewed role definition and a repeatable acceptance checklist for the next team.
+For a worked configuration, see the [companion example](https://github.com/ch-stark/finegrainedrbacvirt/tree/acm5-rbac-reference-v3/vm-rbac-example). Its baseline fleet-console grant uses `acm-vm-fleet:view`; adapt that grant to the restricted hub role described here when required.
