@@ -125,9 +125,9 @@ Cluster selection deserves the same review as the role itself. Changing a Placem
 
 A shared hub can run both RHACM management services and application workloads. In that topology, a broad hub role can expose resources outside a VM administrator's assigned projects, even when managed-cluster assignments are scoped correctly.
 
-The [RHACM 5.0 role descriptions](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/5.0/html/secure_clusters/securing-cluster-intro#fine-grain-roles-descriptions) identify `acm-vm-fleet:view` as the prerequisite role for fleet-console visibility. The [restricted-role RFE](https://docs.google.com/document/d/14NDMlTVUggwFQWOqzxRJIb2Fu320Az8qiGSxEyWyT5A/edit?tab=t.0#heading=h.9pu2p4hc0alp) describes deployments where this grant also provides broader reads of hub resources, including namespaces, Pods, ConfigMaps, identities, and local VM resources. Inspect the installed role and the user's effective permissions before assigning it to workload teams.
+The [RHACM 5.0 role descriptions](https://docs.redhat.com/en/documentation/red_hat_advanced_cluster_management_for_kubernetes/5.0/html/secure_clusters/securing-cluster-intro#fine-grain-roles-descriptions) identify `acm-vm-fleet:view` as the prerequisite role for fleet-console visibility.
 
-The RFE requests a built-in role for VM administrators with a narrower scope. **The proposed permissions can already be configured as a custom ClusterRole.** This is a customer-managed configuration to validate against the installed versions; the role below is not a shipped RHACM role.
+There is a RFE that requests a built-in role for VM administrators with a narrower scope. **The proposed permissions can already be configured as a custom ClusterRole.** This is a customer-managed configuration to validate against the installed versions; the role below is not a shipped RHACM role but can be added.
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
