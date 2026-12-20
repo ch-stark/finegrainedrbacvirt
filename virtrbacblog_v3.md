@@ -33,7 +33,7 @@ A useful access model begins with tasks. Consider three example responsibilities
 
 These are example tiers rather than a complete list of virtualization personas. A team responsible for guest troubleshooting might need console access, while a team responsible for provisioning disks might need additional storage permissions. Grant those capabilities when the workflow requires them and review their scope separately.
 
-The operator-provided `kubevirt.io:view` role supplies the read baseline, and custom roles can add the specific operations required by maintainers and lifecycle operators. Starting with the broader `kubevirt.io:edit` role would also include capabilities such as VM deletion and console access. Inspect the installed roles when deciding which baseline to use—see the **Virtualization role definitions** (`pkg/virt-operator/resource/generate/rbac/cluster.go`) for details.
+The operator-provided `kubevirt.io:view` role supplies the read baseline, and custom roles can add the specific operations required by maintainers and lifecycle operators. Starting with the broader `kubevirt.io:edit` role would also include capabilities such as VM deletion and console access. Inspect the installed roles when deciding which baseline to use—see the **Virtualization role definitions** for details.
 
 > **Important:** Kubernetes RBAC is additive: a narrower role does not cancel permissions granted elsewhere. Check all of a user's group memberships and bindings when assessing effective access.
 >
@@ -211,4 +211,3 @@ subjects:
 * **Protect the hub:** The hub needs protection too, especially when it also hosts VMs. The custom console role above is a customer-managed option to reduce hub access further and should be validated against your installed versions.
 * **Manage RBAC declaratively:** Manage role definitions and access assignments through GitOps, governance policies, and `PolicyGenerator`. Keep definitions in Git, review changes, distribute them consistently, and verify both granted access and revocation on the target clusters.
 
-For a worked configuration, see the **companion example** (`vm-rbac-example` on the `acm5-rbac-reference-v3` branch). Its baseline console grant uses `acm-vm-fleet:view`; adapt it to the restricted hub role described here when required.
